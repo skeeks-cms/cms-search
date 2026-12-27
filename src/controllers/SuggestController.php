@@ -36,7 +36,7 @@ class SuggestController extends Controller
         $request = \Yii::$app->request;
         $group = $request->get('group');
         $page = filter_var($request->get('page', 1), FILTER_VALIDATE_INT, ['options'=>['min_range'=>1, 'max_range'=>100000]]);
-        if (!is_string($group) || !in_array($group, ['sections','filters','brands','collections'], true) || !$page) {
+        if (!is_string($group) || !isset(StorefrontSuggest::GROUPS[$group]) || !$page) {
             throw new \yii\web\BadRequestHttpException('Invalid search page');
         }
         \Yii::$app->response->format = Response::FORMAT_JSON;

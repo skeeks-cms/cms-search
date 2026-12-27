@@ -12,11 +12,15 @@ use skeeks\cms\shop\models\ShopCmsContentElement;
 use skeeks\cms\shop\models\ShopProduct;
 use skeeks\cms\shop\models\ShopUser;
 use skeeks\cms\shop\models\ShopOrder;
+use yii\db\Expression;
 use yii\db\Query;
 
 /** Read-only suggestions. No total counts, search-log writes or shared price cache. */
 class StorefrontSuggest
 {
+    /** Navigation groups in the order they are shown. */
+    const GROUPS = ['sections' => 'Разделы', 'pages' => 'Страницы', 'filters' => 'Подборки', 'brands' => 'Бренды', 'collections' => 'Коллекции'];
+
     private $priceOrder;
     public $matchedQuery = '';
     private $pageSize;
@@ -25,8 +29,7 @@ class StorefrontSuggest
     /** Paginated navigation groups; product cards use productQuery() in the shop theme. */
     public function page(string $text, string $group, int $page = 1): array
     {
-        $titles = ['sections'=>'Разделы', 'filters'=>'Подборки', 'brands'=>'Бренды', 'collections'=>'Коллекции'];
-        if (!isset($titles[$group])) {
+        if (!isset(self::GROUPS[$group])) {
             throw new \InvalidArgumentException('Unknown search group');
         }
         $this->pageSize = 8;
@@ -37,7 +40,7 @@ class StorefrontSuggest
                 && (!in_array($group, ['brands','collections'], true) || (class_exists(ShopCollection::class) && \Yii::$app->has('shop')))) {
                 $items = $this->$group($text);
             }
-            return ['id'=>$group, 'title'=>$titles[$group], 'items'=>array_slice($items, 0, $this->pageSize),
+            return ['id'=>$group, 'title'=>self::GROUPS[$group], 'items'=>array_slice($items, 0, $this->pageSize),
                 'nextPage'=>count($items) > $this->pageSize ? $page + 1 : null];
         } finally {
             $this->pageSize = null;
@@ -87,23 +90,37 @@ class StorefrontSuggest
             }
         }
         // Original matches retain priority; each group stays bounded and appears once.
+        if (isset($merged['sections'], $merged['pages'])) {
+            $merged['pages'] = self::withoutSections($merged['pages'], $merged['sections']);
+        }
         $groups = [];
-        foreach (['sections', 'filters', 'brands', 'collections', 'products'] as $id) {
-            if (isset($merged[$id])) {
+        foreach (array_merge(array_keys(self::GROUPS), ['products']) as $id) {
+            if (!empty($merged[$id]['items'])) {
                 $groups[] = $merged[$id];
             }
         }
         return $groups;
     }
 
+    /** A page found by its name is among the sections already: it is shown once. */
+    public static function withoutSections(array $pages, array $sections): array
+    {
+        $shown = array_column($sections['items'], 'id', 'id');
+        $pages['items'] = array_values(array_filter($pages['items'], static function ($item) use ($shown) {
+            return !isset($shown[$item['id']]);
+        }));
+        return $pages;
+    }
+
     private function searchGroups(string $text, bool $hasShop): array
     {
         $groups = [];
-        $this->append($groups, 'sections', 'Разделы', $this->sections($text));
-        $this->append($groups, 'filters', 'Подборки', $this->filters($text));
+        $this->append($groups, 'sections', self::GROUPS['sections'], $this->sections($text));
+        $this->append($groups, 'pages', self::GROUPS['pages'], $this->pages($text));
+        $this->append($groups, 'filters', self::GROUPS['filters'], $this->filters($text));
         if ($hasShop) {
-            $this->append($groups, 'brands', 'Бренды', $this->brands($text));
-            $this->append($groups, 'collections', 'Коллекции', $this->collections($text));
+            $this->append($groups, 'brands', self::GROUPS['brands'], $this->brands($text));
+            $this->append($groups, 'collections', self::GROUPS['collections'], $this->collections($text));
             $this->append($groups, 'products', 'Товары', $this->products($text));
         }
         return $groups;
@@ -152,6 +169,98 @@ class StorefrontSuggest
             $items[] = $this->item($model, $model->name, $model->parent ? $model->parent->name : 'Каталог');
         }
         return $items;
+    }
+
+    /** Are there packages that give texts of pages of this site. */
+    public static function hasPageTexts(): bool
+    {
+        return (bool) self::pageTexts();
+    }
+
+    /** @return Query[] */
+    private static function pageTexts(): array
+    {
+        $queries = [];
+        foreach (array_filter((array) (\Yii::$app->params['cmsSearch']['pageTexts'] ?? [])) as $class) {
+            if (!is_subclass_of($class, PageTextInterface::class)) {
+                throw new \yii\base\InvalidConfigException("$class must implement ".PageTextInterface::class);
+            }
+            if ($query = $class::texts()) {
+                $queries[] = $query;
+            }
+        }
+        return $queries;
+    }
+
+    /** Sections by the text a visitor reads on them now: every word is on the page, in its name or in any part of the text. */
+    protected function pages(string $text): array
+    {
+        if (!$sources = self::pageTexts()) {
+            return [];
+        }
+        $table = CmsTree::tableName();
+        $has = ['or'];
+        foreach ($sources as $one) {
+            $has[] = ['in', "$table.id", (new Query())->select('all_texts.tree_id')->from(['all_texts' => clone $one])];
+        }
+        $query = CmsTree::find()->cmsSite()->active()->with(['image', 'parent'])
+            ->andWhere($has)
+            ->andWhere(['or', ["$table.redirect" => null], ["$table.redirect" => '']])->andWhere(["$table.redirect_tree_id" => null]);
+        $columns = ["$table.name", "$table.seo_h1"];
+        foreach ($sources as $one) {
+            $columns[] = static function (string $word) use ($one, $table) {
+                return ['in', "$table.id", (new Query())->select('word_texts.tree_id')->from(['word_texts' => clone $one])->where(['like', 'word_texts.text', $word])];
+            };
+        }
+        $this->match($query, $text, $columns, "$table.name");
+        $models = $query->addOrderBy(["$table.priority" => SORT_ASC, "$table.id" => SORT_ASC])->limit($this->pageSize ? $this->pageSize + 1 : 4)->offset($this->pageOffset)->indexBy('id')->all();
+        $pieces = $models ? $this->pieces($sources, array_keys($models), $text) : [];
+        $items = [];
+        foreach ($models as $id => $model) {
+            $items[] = $this->item($model, $model->name, $pieces[$id] ?? ($model->parent ? $model->parent->name : ''));
+        }
+        return $items;
+    }
+
+    /** The place of the text where a word of the request stands: only this place is read from the database, not the whole text. */
+    private function pieces(array $sources, array $ids, string $text): array
+    {
+        $words = [];
+        foreach (array_merge([$text], SuggestQuery::alternatives($text)) as $variant) {
+            foreach (SuggestQuery::words($variant) as $word) {
+                $words = array_merge($words, SuggestQuery::spellings($word));
+            }
+        }
+        $pieces = [];
+        foreach (array_unique($words) as $word) {
+            foreach ($sources as $source) {
+                if (!$left = array_diff($ids, array_keys($pieces))) {
+                    return $pieces;
+                }
+                $rows = (new Query())->select(['t.tree_id', 'at' => new Expression('LOCATE(:sxWord, t.text)'), 'piece' => new Expression('SUBSTRING(t.text, GREATEST(1, LOCATE(:sxWord, t.text) - 60), 180)')])
+                    ->from(['t' => clone $source])->andWhere(['t.tree_id' => $left])->andWhere(['like', 't.text', $word])->addParams([':sxWord' => $word])->all();
+                foreach ($rows as $row) {
+                    if (!isset($pieces[$row['tree_id']]) && $row['at'] > 0) {
+                        $pieces[$row['tree_id']] = self::piece($row['piece'], $row['at'] > 61);
+                    }
+                }
+            }
+        }
+        return $pieces;
+    }
+
+    /** Whole words only, with dots where the text is cut. */
+    private static function piece(string $text, bool $cut): string
+    {
+        $text = trim(preg_replace('/\s+/u', ' ', $text));
+        $end = mb_strlen($text) > 150;
+        if ($cut) {
+            $text = '…'.preg_replace('/^\S*\s+/u', '', $text);
+        }
+        if ($end) {
+            $text = preg_replace('/\s+\S*$/u', '', mb_substr($text, 0, 150)).'…';
+        }
+        return $text;
     }
 
     protected function filters(string $text): array

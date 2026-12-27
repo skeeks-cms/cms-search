@@ -46,6 +46,7 @@ $this->registerMetaTag([
                 ?>
 
                     <?php if ($pjax->isPjax) : ?>
+                        <?php if (\skeeks\cms\search\services\StorefrontSuggest::hasPageTexts()) echo $this->render('@skeeks/cms/search/views/result/groups', ['only' => ['pages'], 'title' => false]); ?>
                         <?= \skeeks\cms\cmsWidgets\contentElements\ContentElementsCmsWidget::widget([
                             'namespace' => 'ContentElementsCmsWidget-search-result',
                             'viewFile' => '@skeeks/cms/search/views/result/_widget',

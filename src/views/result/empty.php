@@ -5,6 +5,12 @@ use yii\helpers\Url;
 
 /* @var $query string normalized search query */
 \skeeks\cms\search\assets\SearchResultsAsset::register($this);
+// The theme asks for this view when it has found nothing itself; pages found by their text are a result as well.
+$pages = $query === '' ? [] : (new \skeeks\cms\search\services\StorefrontSuggest())->page($query, 'pages');
+if (!empty($pages['items'])) {
+    echo $this->render('@skeeks/cms/search/views/result/groups', ['navigationGroups' => ['pages' => $pages], 'only' => ['pages']]);
+    return;
+}
 $catalog = null;
 $sections = [];
 $contacts = null;

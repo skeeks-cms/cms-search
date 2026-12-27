@@ -58,6 +58,14 @@ Configuration app
 
 ```
 
+Pages found by their text
+----------
+
+A package that shows a section of the site from its own tables gives its text to the search: `params['cmsSearch']['pageTexts']['<name>']` is a class with
+`skeeks\cms\search\services\PageTextInterface`. Its query returns only what a visitor sees right now. Such sections make the group "pages" of the suggestions
+and of the results. A theme that prints `views/result/groups` shows it there; before the list of records of any other theme it is added by `ResultController`.
+Without such classes nothing changes.
+
 ##Links
 * [Web site](https://cms.skeeks.com)
 * [Author](https://skeeks.com)

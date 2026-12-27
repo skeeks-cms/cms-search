@@ -98,6 +98,13 @@ final class SuggestQuery
         $query->addOrderBy(new Expression('CASE WHEN '.implode(' OR ', $exact).' THEN 0 WHEN '.implode(' OR ', $prefix).' THEN 1 ELSE 2 END', $titleParams));
     }
 
+    /** The word itself and its x/х, ё/е variants. */
+    public static function spellings(string $word): array
+    {
+        return array_values(array_unique([$word, strtr($word, ['х' => 'x', 'ё' => 'е']), strtr($word, ['x' => 'х', 'ё' => 'е'])]));
+    }
+
+    /** @param array $columns names of columns; a closure gets a word and returns the condition itself */
     public static function apply($query, string $text, array $columns, string $titleColumn): void
     {
         $words = self::words($text);
@@ -108,11 +115,8 @@ final class SuggestQuery
         foreach ($words as $word) {
             $or = ['or'];
             foreach ($columns as $column) {
-                $or[] = ['like', $column, $word];
-                foreach (array_unique([strtr($word, ['х' => 'x', 'ё' => 'е']), strtr($word, ['x' => 'х', 'ё' => 'е'])]) as $alternate) {
-                    if ($alternate !== $word) {
-                        $or[] = ['like', $column, $alternate];
-                    }
+                foreach (self::spellings($word) as $spelling) {
+                    $or[] = $column instanceof \Closure ? $column($spelling) : ['like', $column, $spelling];
                 }
             }
             $query->andWhere($or);

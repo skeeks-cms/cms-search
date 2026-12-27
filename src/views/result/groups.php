@@ -1,4 +1,7 @@
 <?php
+/* @var $navigationGroups array groups already read, by id */
+/* @var $only string[]|null ids of groups to show, null — all of them */
+/* @var $title bool show the title of the search page */
 use yii\helpers\Html;
 use yii\helpers\Url;
 use skeeks\cms\search\services\StorefrontSuggest;
@@ -7,11 +10,17 @@ use skeeks\cms\search\services\SuggestQuery;
 \skeeks\cms\search\assets\SearchResultsAsset::register($this);
 $query = SuggestQuery::normalize(Yii::$app->request->get(Yii::$app->cmsSearch->searchQueryParamName, ''));
 $service = new StorefrontSuggest();
+$groups = [];
+foreach ($only ?? array_keys(StorefrontSuggest::GROUPS) as $groupId) {
+    $groups[$groupId] = isset($navigationGroups[$groupId]) ? $navigationGroups[$groupId] : $service->page($query, $groupId);
+}
+if (isset($groups['sections'], $groups['pages'])) {
+    $groups['pages'] = StorefrontSuggest::withoutSections($groups['pages'], $groups['sections']);
+}
 ?>
 <div class="sx-search-results" data-query="<?= Html::encode($query) ?>" data-endpoint="<?= Html::encode(Url::to(['/cmsSearch/suggest/page'])) ?>">
-    <h1>Результаты поиска: «<?= Html::encode($query) ?>»</h1>
-    <?php foreach (['sections','filters','brands','collections'] as $groupId):
-        $group = isset($navigationGroups[$groupId]) ? $navigationGroups[$groupId] : $service->page($query, $groupId);
+    <?php if ($title ?? true): ?><h1>Результаты поиска: «<?= Html::encode($query) ?>»</h1><?php endif ?>
+    <?php foreach ($groups as $groupId => $group):
         if (!$group['items']) continue;
     ?>
     <section class="sx-search-results__group" data-group="<?= $groupId ?>" aria-labelledby="sx-results-<?= $groupId ?>">
